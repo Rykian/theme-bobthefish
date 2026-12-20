@@ -862,19 +862,15 @@ function __bobthefish_asdf_plugin_version -S -a plugin -d 'Guess version of an e
 end
 
 function __bobthefish_mise_plugin_version -S -a plugin -d 'Guess version of an executable managed by mise'
-    set -l mise_version (mise current $plugin 2>/dev/null)
+    # One call instead of `mise current` + `mise ls`: "tool  version  [(missing)]  source  requested"
+    set -l parts (mise ls --current $plugin 2>/dev/null | tail -n 1 | string match -r '^\S+\s+(\S+)(?:\s+\(missing\))?\s+(\S+)')
     or return
 
-    # mise outputs just the version number, unlike asdf which outputs "tool version source"
-    # Only show if not from global config
-    set -l mise_source (mise ls --current $plugin 2>/dev/null | tail -n 1 | awk '{print $3}')
-    
-    # Don't show if it's from the global config (expand ~ to $HOME for comparison)
-    set -l global_config (string replace '~' "$HOME" "$mise_source")
-    [ "$global_config" = "$HOME/.config/mise/config.toml" ]
+    # Only show if not from global config (expand ~ to $HOME for comparison)
+    [ (string replace '~' "$HOME" -- $parts[3]) = "$HOME/.config/mise/config.toml" ]
     and return
 
-    echo $mise_version
+    echo $parts[2]
 end
 
 function __bobthefish_prompt_rubies -S -d 'Display current Ruby information'
