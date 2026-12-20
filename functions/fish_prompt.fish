@@ -65,12 +65,16 @@ function __bobthefish_version_at_least -S -a required -a actual -d 'Compare dott
     return 0
 end
 
-function __bobthefish_git_branch -S -d 'Get the current git branch (or commitish)'
+function __bobthefish_git_branch -S -a head -d 'Get the current git branch (or commitish)'
     set -l tag (command git describe --tags --exact-match 2>/dev/null)
     and echo "$tag_glyph $tag "
 
-    set -l branch (command git symbolic-ref --quiet --short HEAD 2>/dev/null)
-    and begin
+    # $head is the "# branch.head" value from `git status --porcelain=v2`, when the caller has it
+    set -l branch $head
+    [ -n "$branch" ]
+    or set branch (command git symbolic-ref --quiet --short HEAD 2>/dev/null)
+
+    if [ -n "$branch" -a "$branch" != '(detached)' ]
         [ -n "$theme_git_default_branches" ]
         or set -l theme_git_default_branches master main (command git config init.defaultBranch 2>/dev/null)
 
@@ -85,7 +89,7 @@ function __bobthefish_git_branch -S -d 'Get the current git branch (or commitish
         and set truncname (string replace -r '^(.{17}).{3,}(.{5})$' "\$1…\$2" $branch)
 
         echo $branch_glyph $truncname
-        and return
+        return
     end
 
     # If we've already shown a tag we don't need to show a detached branch
@@ -271,38 +275,6 @@ function __bobthefish_project_pwd -S -a project_root_dir -a real_pwd -d 'Print t
     string replace -ar '(\.?[^/]{'"$theme_project_dir_length"'})[^/]*/' '$1/' $project_dir
 end
 
-function __bobthefish_git_ahead -S -d 'Print the ahead/behind state for the current branch'
-    if [ "$theme_display_git_ahead_verbose" = yes ]
-        __bobthefish_git_ahead_verbose
-        return
-    end
-
-    set -l ahead 0
-    set -l behind 0
-    for line in (command git rev-list --left-right '@{upstream}...HEAD' 2>/dev/null)
-        switch "$line"
-            case '>*'
-                if [ $behind -eq 1 ]
-                    echo '±'
-                    return
-                end
-                set ahead 1
-            case '<*'
-                if [ $ahead -eq 1 ]
-                    echo "$git_plus_minus_glyph"
-                    return
-                end
-                set behind 1
-        end
-    end
-
-    if [ $ahead -eq 1 ]
-        echo "$git_plus_glyph"
-    else if [ $behind -eq 1 ]
-        echo "$git_minus_glyph"
-    end
-end
-
 function __bobthefish_git_ahead_verbose -S -d 'Print a more verbose ahead/behind state for the current branch'
     set -l commits (command git rev-list --left-right '@{upstream}...HEAD' 2>/dev/null)
     or return
@@ -347,18 +319,6 @@ function __bobthefish_git_dirty_verbose -S -d 'Print a more verbose dirty state 
 
     set -l changes "+$added/-$removed"
     echo "$changes " | string replace -r '(\+0/(-0)?|/-0)' ''
-end
-
-function __bobthefish_git_stashed -S -d 'Print the stashed state for the current branch'
-    if [ "$theme_display_git_stashed_verbose" = yes ]
-        set -l stashed (command git rev-list --walk-reflogs --count refs/stash 2>/dev/null)
-        or return
-
-        echo -n "$git_stashed_glyph$stashed"
-    else
-        command git rev-parse --verify --quiet refs/stash >/dev/null
-        and echo -n "$git_stashed_glyph"
-    end
 end
 
 # ==============================
@@ -862,8 +822,13 @@ function __bobthefish_asdf_plugin_version -S -a plugin -d 'Guess version of an e
 end
 
 function __bobthefish_mise_plugin_version -S -a plugin -d 'Guess version of an executable managed by mise'
-    # One call instead of `mise current` + `mise ls`: "tool  version  [(missing)]  source  requested"
-    set -l parts (mise ls --current $plugin 2>/dev/null | tail -n 1 | string match -r '^\S+\s+(\S+)(?:\s+\(missing\))?\s+(\S+)')
+    # One `mise ls --current` per prompt, shared by every tool (fish_prompt clears it)
+    set -q __bobthefish_mise_current
+    or set -g __bobthefish_mise_current (mise ls --current 2>/dev/null)
+
+    # mise lists nodejs as node. Lines: "tool  version  [(missing)]  source  requested"
+    set -l tool (string replace -r '^nodejs$' node -- $plugin)
+    set -l parts (string match -r '^'$tool'\s+(\S+)(?:\s+\(missing\))?\s+(\S+)' -- $__bobthefish_mise_current '')
     or return
 
     # Only show if not from global config (expand ~ to $HOME for comparison)
@@ -1273,31 +1238,80 @@ function __bobthefish_prompt_screen -S -d 'Display the screen name'
 end
 
 function __bobthefish_prompt_git -S -a git_root_dir -a real_pwd -d 'Display the actual git state'
+    # Both bash.show* settings in one call ("key value" lines, keys lowercased)
+    set -l show_dirty
+    set -l show_untracked
+    for line in (command git config --get-regexp '^bash\.show(dirtystate|untrackedfiles)$' 2>/dev/null)
+        echo $line | read -l key value
+        # what `git config --bool` reads as false
+        string match -qir '^(false|no|off|0|)$' -- "$value"
+        or continue
+        switch $key
+            case bash.showdirtystate
+                set show_dirty false
+            case bash.showuntrackedfiles
+                set show_untracked false
+        end
+    end
+
+    set -l want_untracked
+    [ "$theme_display_git_untracked" != no -a "$show_untracked" != false ]
+    and set want_untracked 1
+    set -l untracked_files no
+    [ -n "$want_untracked" ]
+    and set untracked_files normal
+
+    # One call for branch, ahead/behind, stash, staged, dirty and untracked state.
+    # Entries are "1 XY …" (changed), "2 XY …" (renamed), "u XY …" (unmerged), "? path" (untracked);
+    # X is the index side, Y the worktree side, "." means unchanged.
+    set -l status_lines (command git --no-optional-locks status --porcelain=v2 --branch --show-stash --untracked-files=$untracked_files 2>/dev/null)
+    # never empty: `string match` with no argument would read stdin
+    or set status_lines ''
+
     set -l dirty ''
-    if [ "$theme_display_git_dirty" != no ]
-        set -l show_dirty (command git config --bool bash.showDirtyState 2>/dev/null)
-        if [ "$show_dirty" != false ]
-            set dirty (command git diff --no-ext-diff --quiet --exit-code 2>/dev/null; or echo -n "$git_dirty_glyph")
-            if [ "$dirty" -a "$theme_display_git_dirty_verbose" = yes ]
+    if [ "$theme_display_git_dirty" != no -a "$show_dirty" != false ]
+        if string match -qr '^[12u] .[^.]' -- $status_lines
+            set dirty "$git_dirty_glyph"
+            if [ "$theme_display_git_dirty_verbose" = yes ]
                 set dirty "$dirty"(__bobthefish_git_dirty_verbose)
             end
         end
     end
 
-    set -l staged (command git diff --cached --no-ext-diff --quiet --exit-code 2>/dev/null; or echo -n "$git_staged_glyph")
-    set -l stashed (__bobthefish_git_stashed)
-    set -l ahead (__bobthefish_git_ahead)
+    set -l staged ''
+    string match -qr '^[12u] [^.]' -- $status_lines
+    and set staged "$git_staged_glyph"
 
-    set -l new ''
-    if [ "$theme_display_git_untracked" != no ]
-        set -l show_untracked (command git config --bool bash.showUntrackedFiles 2>/dev/null)
-        if [ "$show_untracked" != false ]
-            set new (command git ls-files --other --exclude-standard --directory --no-empty-directory "$git_root_dir" 2>/dev/null)
-            if [ "$new" ]
-                set new "$git_untracked_glyph"
+    set -l stashed ''
+    set -l stash_count (string match -rg '^# stash (\d+)$' -- $status_lines)
+    if [ -n "$stash_count" ]
+        set stashed "$git_stashed_glyph"
+        [ "$theme_display_git_stashed_verbose" = yes ]
+        and set stashed "$git_stashed_glyph$stash_count"
+    end
+
+    set -l ahead ''
+    if [ "$theme_display_git_ahead_verbose" = yes ]
+        set ahead (__bobthefish_git_ahead_verbose)
+    else
+        set -l ab (string match -rg '^# branch\.ab \+(\d+) -(\d+)$' -- $status_lines)
+        if [ -n "$ab" ]
+            if [ $ab[1] -gt 0 -a $ab[2] -gt 0 ]
+                set ahead "$git_plus_minus_glyph"
+            else if [ $ab[1] -gt 0 ]
+                set ahead "$git_plus_glyph"
+            else if [ $ab[2] -gt 0 ]
+                set ahead "$git_minus_glyph"
             end
         end
     end
+
+    set -l new ''
+    [ -n "$want_untracked" ]
+    and string match -qr '^\? ' -- $status_lines
+    and set new "$git_untracked_glyph"
+
+    set -l head (string match -rg '^# branch\.head (.+)$' -- $status_lines)
 
     set -l flags "$dirty$staged$stashed$ahead$new"
 
@@ -1314,7 +1328,7 @@ function __bobthefish_prompt_git -S -a git_root_dir -a real_pwd -d 'Display the 
     __bobthefish_path_segment $git_root_dir project
 
     __bobthefish_start_segment $flag_colors
-    echo -ns (__bobthefish_git_branch) $flags ' '
+    echo -ns (__bobthefish_git_branch $head) $flags ' '
     set_color normal
 
     if [ "$theme_git_worktree_support" != yes ]
@@ -1421,6 +1435,7 @@ end
 function fish_prompt -d 'bobthefish, a fish theme optimized for awesome'
     # Save the last status for later (do this before anything else)
     set -l last_status $status
+    set -e __bobthefish_mise_current
 
     # Use a simple prompt on dumb terminals.
     if [ "$TERM" = dumb ]
