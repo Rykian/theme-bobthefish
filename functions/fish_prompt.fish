@@ -822,9 +822,13 @@ function __bobthefish_asdf_plugin_version -S -a plugin -d 'Guess version of an e
 end
 
 function __bobthefish_mise_plugin_version -S -a plugin -d 'Guess version of an executable managed by mise'
-    # One `mise ls --current` per prompt, shared by every tool (fish_prompt clears it)
-    set -q __bobthefish_mise_current
-    or set -g __bobthefish_mise_current (mise ls --current 2>/dev/null)
+    # `mise ls --current` is shared by every tool and only re-run when the directory or mise's state
+    # changes: mise's prompt hook updates __MISE_SESSION when a config file it uses changes
+    set -l key "$PWD $__MISE_SESSION"
+    if [ "$__bobthefish_mise_key" != "$key" ]
+        set -g __bobthefish_mise_key $key
+        set -g __bobthefish_mise_current (mise ls --current 2>/dev/null)
+    end
 
     # mise lists nodejs as node. Lines: "tool  version  [(missing)]  source  requested"
     set -l tool (string replace -r '^nodejs$' node -- $plugin)
@@ -1238,11 +1242,16 @@ function __bobthefish_prompt_screen -S -d 'Display the screen name'
 end
 
 function __bobthefish_prompt_git -S -a git_root_dir -a real_pwd -d 'Display the actual git state'
-    # Both bash.show* settings in one call ("key value" lines, keys lowercased)
+    # Both bash.show* settings and init.defaultBranch in one call ("key value" lines, keys lowercased)
     set -l show_dirty
     set -l show_untracked
-    for line in (command git config --get-regexp '^bash\.show(dirtystate|untrackedfiles)$' 2>/dev/null)
+    set -l default_branch
+    for line in (command git config --get-regexp '^(bash\.show(dirtystate|untrackedfiles)|init\.defaultbranch)$' 2>/dev/null)
         echo $line | read -l key value
+        if [ "$key" = init.defaultbranch ]
+            set default_branch $value
+            continue
+        end
         # what `git config --bool` reads as false
         string match -qir '^(false|no|off|0|)$' -- "$value"
         or continue
@@ -1253,6 +1262,10 @@ function __bobthefish_prompt_git -S -a git_root_dir -a real_pwd -d 'Display the 
                 set show_untracked false
         end
     end
+
+    # __bobthefish_git_branch (-S) sees this and skips its own `git config init.defaultBranch`
+    [ -n "$theme_git_default_branches" ]
+    or set -l theme_git_default_branches master main $default_branch
 
     set -l want_untracked
     [ "$theme_display_git_untracked" != no -a "$show_untracked" != false ]
@@ -1435,7 +1448,6 @@ end
 function fish_prompt -d 'bobthefish, a fish theme optimized for awesome'
     # Save the last status for later (do this before anything else)
     set -l last_status $status
-    set -e __bobthefish_mise_current
 
     # Use a simple prompt on dumb terminals.
     if [ "$TERM" = dumb ]
