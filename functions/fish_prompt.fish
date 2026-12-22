@@ -619,7 +619,13 @@ function __bobthefish_k8s_context -S -d 'Get the current k8s context'
 end
 
 function __bobthefish_k8s_namespace -S -d 'Get the current k8s namespace'
-    kubectl config view --minify --output "jsonpath={..namespace}"
+    # kubectl only re-runs when $KUBECONFIG or a kubeconfig file's mtime changes (`path mtime` is a builtin)
+    set -l key (string join ' ' -- "$KUBECONFIG" (path mtime -- (string split ':' "$KUBECONFIG") "$HOME/.kube/config"))
+    if [ "$__bobthefish_k8s_namespace_key" != "$key" ]
+        set -g __bobthefish_k8s_namespace_key $key
+        set -g __bobthefish_k8s_namespace (kubectl config view --minify --output "jsonpath={..namespace}")
+    end
+    echo $__bobthefish_k8s_namespace
 end
 
 function __bobthefish_prompt_k8s_context -S -d 'Show current Kubernetes context'
