@@ -645,7 +645,7 @@ function __bobthefish_prompt_k8s_context -S -d 'Show current Kubernetes context'
     set -l segment $k8s_glyph ' '
     [ "$context" != default ]
     and set segment $segment $context
-    [ "$namespace" != default ]
+    [ -n "$namespace" -a "$namespace" != default ]
     and set segment $segment ':' $namespace
 
     __bobthefish_start_segment $color_k8s
